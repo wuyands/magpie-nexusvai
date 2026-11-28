@@ -1,0 +1,12 @@
+node_modules/
+coverage/
+*.tgz
+.env
+.env.*
+!.env.example
+plugin-auth.json
+*session*.json
+*cookies*.json
+.DS_Store
+Thumbs.db
+.host-smoke/

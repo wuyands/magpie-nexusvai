@@ -1,0 +1,28 @@
+{
+  "name": "magpie-nexusvai",
+  "version": "0.1.0",
+  "description": "NexusVAI 的 Magpie 供应商插件：邮箱 OTP、Session 导入和网页聊天反代",
+  "type": "module",
+  "main": "./index.mjs",
+  "exports": "./index.mjs",
+  "files": ["index.mjs", "src", "README.md", "LICENSE"],
+  "scripts": {
+    "test": "node --test test/auth.test.mjs test/models-usage.test.mjs test/proxy.test.mjs",
+    "check": "node --check index.mjs && node --check src/config.mjs && node --check src/session.mjs && node --check src/client.mjs && node --check src/models.mjs && node --check src/proxy.mjs"
+  },
+  "engines": {"node": ">=22"},
+  "keywords": ["magpie", "opencode-plugin", "nexusvai", "supabase", "openai-compatible"],
+  "license": "MIT",
+  "repository": {"type": "git", "url": "https://github.com/wuyands/magpie-nexusvai.git"},
+  "homepage": "https://github.com/wuyands/magpie-nexusvai#readme",
+  "bugs": {"url": "https://github.com/wuyands/magpie-nexusvai/issues"},
+  "magpie": {
+    "options": {
+      "baseURL": "https://cn.nexusvai.xyz/v1",
+      "authBaseURL": "https://chat.nexusvai.xyz",
+      "gatewayURL": "https://cn.nexusvai.xyz/functions/v1/chat-gateway",
+      "apiBaseURL": "https://cn.nexusvai.xyz/v1",
+      "timeoutMs": 20000
+    }
+  }
+}
