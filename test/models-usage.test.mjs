@@ -39,6 +39,100 @@ test('dynamic model_ui_catalog maps only available chat models and preserves exa
   assert.ok(!JSON.stringify(models).includes(REFRESH));
 });
 
+function catalogRowsFixture(t, rows, options = {}) {
+  return pluginFixture(t, { options, handlers: {
+    'POST /functions/v1/chat-gateway': (_req, res, call) => {
+      assert.equal(call.json?.endpoint, 'model_ui_catalog');
+      return json(res, 200, { models: rows });
+    },
+  } });
+}
+
+for (const { label, row, free } of [
+  { label: 'free tiers identify Gemini without a free name or prices', free: true,
+    row: { id: 'gemini-2.5-flash-lite', displayName: 'Gemini 2.5 Flash Lite', gateCostTier: 'free', costTier: 'free' } },
+  { label: 'free gate wins over paid cost tier and false welfare', free: true,
+    row: { id: 'gate-eligible', gateCostTier: 'free', costTier: 'paid', isWelfare: false } },
+  { label: 'paid gate wins over free cost tier and true welfare', free: false,
+    row: { id: 'gate-billed', gateCostTier: 'paid', costTier: 'free', isWelfare: true } },
+  { label: 'cost tier supplies free eligibility when the gate is absent', free: true,
+    row: { id: 'cost-eligible', costTier: 'free' } },
+  { label: 'boolean welfare supplies free eligibility when the gate is absent', free: true,
+    row: { id: 'welfare-eligible', costTier: 'paid', isWelfare: true } },
+  { label: 'false welfare supplies no free eligibility', free: false,
+    row: { id: 'welfare-ineligible', isWelfare: false } },
+  { label: 'string welfare supplies no free eligibility', free: false,
+    row: { id: 'welfare-string', isWelfare: 'true' } },
+  { label: 'a paid ID containing free supplies no free eligibility', free: false,
+    row: { id: 'chat-free-pro', costTier: 'paid' } },
+  { label: 'a paid gate overrides welfare derived from the ID', free: false,
+    row: { id: 'chat-welfare', gateCostTier: 'paid', costTier: 'paid' } },
+  { label: 'a welfare ID supplies free eligibility when the gate is absent', free: true,
+    row: { id: 'subscription-chat-welfare', costTier: 'paid' } },
+  { label: 'a subscription welfare display name supplies free eligibility when the gate is absent', free: true,
+    row: { id: 'subscription-chat', displayName: 'Gemini 订阅福利', costTier: 'paid' } },
+  { label: 'a display name containing free supplies no free eligibility', free: false,
+    row: { id: 'named-pro', displayName: 'Free branded paid chat', costTier: 'paid' } },
+  { label: 'a missing price supplies no free eligibility or zero price', free: false,
+    row: { id: 'unknown-price', displayName: 'Unknown price chat' } },
+]) {
+  test(`session model free metadata: ${label}`, async t => {
+    const f = await catalogRowsFixture(t, [{ chat: true, available: true, ...row }]);
+    const models = await f.plugin.provider.models({}, { auth: await f.getAuth() });
+    assert.deepEqual(Object.keys(models), [row.id]);
+    const model = models[row.id];
+    assert.notEqual(model.cost?.input, 0, 'missing input price must remain unknown even for an eligible free model');
+    assert.notEqual(model.cost?.output, 0, 'missing output price must remain unknown even for an eligible free model');
+    assert.equal(model.free === true, free, 'Magpie recognizes only an explicit true free flag');
+  });
+}
+
+for (const [label, tier] of [
+  ['paid gate', { gateCostTier: 'paid', costTier: 'free', isWelfare: true }],
+  ['paid cost tier without a gate', { costTier: 'paid', isWelfare: false }],
+]) {
+  test(`authoritative ${label} clears a stale provider free flag`, async t => {
+    const id = 'previously-eligible';
+    const f = await catalogRowsFixture(t, [{ id, chat: true, available: true, ...tier }]);
+    const models = await f.plugin.provider.models({ models: { [id]: { free: true } } }, { auth: await f.getAuth() });
+    assert.equal(models[id].free, false, 'current paid metadata must replace the saved free state');
+  });
+}
+
+for (const { label, override, tier, oldFree, free } of [
+  { label: 'true opts a paid model in', override: true, tier: 'paid', oldFree: false, free: true },
+  { label: 'false opts a free model out', override: false, tier: 'free', oldFree: true, free: false },
+  { label: 'a string does not opt a paid model in', override: 'true', tier: 'paid', oldFree: false, free: false },
+  { label: 'a number does not opt a free model out', override: 0, tier: 'free', oldFree: true, free: true },
+]) {
+  test(`modelOverrides.free: ${label} while preserving cost override`, async t => {
+    const id = 'override-chat';
+    const cost = { input: 3.25, output: 11.75, cache: { read: 0.5, write: 1.25 } };
+    const f = await catalogRowsFixture(t, [{ id, chat: true, available: true, gateCostTier: tier }], {
+      modelOverrides: { [id]: { free: override, cost } },
+    });
+    const models = await f.plugin.provider.models({ models: { [id]: { free: oldFree, cost: { input: 99, output: 199 } } } }, {
+      auth: await f.getAuth(),
+    });
+    assert.deepEqual(models[id].cost, cost, 'free resolution must preserve the existing cost override contract');
+    assert.equal(models[id].free, free, 'only explicit boolean overrides may supersede current metadata');
+  });
+}
+
+test('free eligibility still excludes disabled, unavailable and non-chat catalog rows', async t => {
+  const rows = [
+    { id: 'usable-chat', chat: true, available: true, gateCostTier: 'free' },
+    { id: 'disabled-chat', chat: true, available: true, disabled: true, gateCostTier: 'free' },
+    { id: 'unavailable-chat', chat: true, available: false, gateCostTier: 'free' },
+    { id: 'image-only', chat: false, image: true, available: true, gateCostTier: 'free' },
+    { id: 'video-only', chat: false, video: true, available: true, gateCostTier: 'free' },
+  ];
+  const f = await catalogRowsFixture(t, rows);
+  const models = await f.plugin.provider.models({}, { auth: await f.getAuth() });
+  assert.deepEqual(Object.keys(models), ['usable-chat']);
+  assert.equal(models['usable-chat'].free, true);
+});
+
 test('a valid empty catalog is distinguished from discovery failure so old models survive outages', async t => {
   const f = await pluginFixture(t, { handlers: {
     'POST /functions/v1/chat-gateway': (_req, res) => json(res, 503, { code: 'upstream_unavailable' }),
@@ -95,6 +189,36 @@ test('quota-only responses do not invent a zero CNY wallet or convert credits in
   assert.ok(!usage.windows.some(window => window.unit === 'CNY' && window.balance === 0));
   assert.ok(!usage.balance || !/¥|￥|CNY/.test(usage.balance));
   assert.ok(usage.windows.some(window => window.amount === 10 && window.limit === 50));
+});
+
+test('API free metadata uses either free tier but excludes subscription-only welfare and public-only IDs', async t => {
+  const ids = ['api-conflicting-tiers', 'api-subscription-welfare', 'api-explicit-free'];
+  const rows = [
+    { id: ids[0], gateCostTier: 'paid', costTier: 'free' },
+    { id: ids[1], displayName: 'API 订阅福利', costTier: 'paid', isWelfare: true },
+    { id: ids[2], displayName: 'API eligible chat', gateCostTier: 'free', costTier: 'paid' },
+    { id: 'public-only-free', gateCostTier: 'free' },
+  ].map(row => ({ chat: true, available: true, ...row }));
+  const f = await pluginFixture(t, {
+    auth: { type: 'api', key: 'cancri_sk_' + 'b'.repeat(48), metadata: { mode: 'api' } },
+    handlers: {
+      'GET /api/v1/models': (_req, res) => json(res, 200, { object: 'list', data: ids.map(id => ({ id, object: 'model' })) }),
+      'POST /functions/v1/chat-gateway': (_req, res, call) => {
+        assert.equal(call.json?.endpoint, 'model_public_catalog');
+        return json(res, 200, { models: rows });
+      },
+    },
+  });
+  const models = await f.plugin.provider.models({ models: { [ids[1]]: { free: true } } }, { auth: await f.getAuth() });
+  assert.deepEqual(Object.keys(models).sort(), [...ids].sort(), 'public metadata must not add IDs absent from API discovery');
+  assert.equal(models[ids[0]].free, true, 'the API catalog accepts a free cost tier despite a paid gate');
+  assert.equal(models[ids[1]].free, false, 'web subscription welfare must not make an API model free or preserve a stale flag');
+  assert.equal(models[ids[2]].free, true, 'an explicitly free API model needs no free name or numeric price');
+  for (const model of Object.values(models)) {
+    assert.notEqual(model.cost?.input, 0, 'missing API input price must remain unknown');
+    assert.notEqual(model.cost?.output, 0, 'missing API output price must remain unknown');
+    assert.equal(model.api.url, f.root + '/api/v1');
+  }
 });
 
 test('API model IDs are enriched from public metadata with exact limits and capabilities, excluding title-only models', async t => {

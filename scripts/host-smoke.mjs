@@ -9,8 +9,8 @@ import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import {
-  ACCESS, EMAIL, FUTURE_SECONDS, REFRESH, SSE, USER_ID,
-  serverFixture, session,
+  ACCESS, CATALOG, EMAIL, FUTURE_SECONDS, QUOTA, REFRESH, SSE, USER_ID,
+  json, serverFixture, session,
 } from '../test/helpers/fixture.mjs';
 
 const HOST_SHA256 = '223444becd7e9ceb44e8dd617aed9d7bbd0f56e6fda5a2fa89e5978e97955a29';
@@ -114,7 +114,22 @@ async function run() {
   const bunVersion = version.stdout.trim();
   checks.push('official host bytes and runnable Bun');
 
+  const freeModel = {
+    id: 'gemini-2.5-flash-lite', displayName: 'Gemini 2.5 Flash Lite',
+    chat: true, available: true, gateCostTier: 'free', costTier: 'free',
+  };
   const fixture = await serverFixture({ after: cleanup => cleanups.push(cleanup) }, {
+    handlers: {
+      'POST /functions/v1/chat-gateway': (_req, res, call) => {
+        if (call.json?.endpoint === 'model_ui_catalog') return json(res, 200, { models: [...CATALOG, freeModel] });
+        if (call.json?.endpoint === 'get_quota_status') return json(res, 200, QUOTA);
+        if (call.json?.endpoint === 'chat') {
+          res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8', 'x-fixture-upstream': 'preserved' });
+          return res.end(SSE);
+        }
+        return json(res, 404, { error: 'Unexpected fixture endpoint' });
+      },
+    },
     onCall: call => trace({ direction: 'fixture', method: call.method, path: call.url }),
   });
   for (const name of ['authBaseURL', 'gatewayURL', 'baseURL', 'apiBaseURL'])
@@ -202,9 +217,11 @@ async function run() {
   assert.deepEqual(row.methods.map(value => value.type), ['oauth', 'api', 'api']);
   assert.equal(row.methods[1].keyless, true);
   assert.equal(row.methods[2].keyless, true);
-  assert.deepEqual(row.models.map(value => value.id).sort(), ['claude-fixture', 'gpt-fixture']);
+  assert.deepEqual(row.models.map(value => value.id).sort(), ['claude-fixture', freeModel.id, 'gpt-fixture']);
   assert.ok(row.models.every(value => value.npm === '@ai-sdk/openai-compatible' && value.url === fixture.options.baseURL));
+  assert.equal(row.models.find(value => value.id === freeModel.id).free, true, 'official host must expose a plan-free model without free naming or zero prices');
   const claude = row.models.find(value => value.id === 'claude-fixture');
+  assert.equal(claude.free, false, 'official host must not mark ordinary paid or unknown-price models free');
   assert.equal(claude.context, 123456);
   assert.equal(claude.output, 7891);
   assert.equal(claude.reasoning, true);

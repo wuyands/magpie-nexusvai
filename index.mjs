@@ -16,8 +16,9 @@ export default async function NexusVAI(input = {}, options = {}) {
       id: PROVIDER,
       async models(provider, { auth, signal } = {}) {
         const rows = await client.catalog(auth, { signal });
-        return modelCatalog(rows, provider, { ...opts,
-          baseURL: auth && auth.metadata?.mode !== 'session' ? opts.apiBaseURL : opts.baseURL });
+        const apiMode = Boolean(auth && auth.metadata?.mode !== 'session');
+        return modelCatalog(rows, provider, { ...opts, apiMode,
+          baseURL: apiMode ? opts.apiBaseURL : opts.baseURL });
       },
     },
     auth: {

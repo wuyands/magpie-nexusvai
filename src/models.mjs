@@ -1,6 +1,15 @@
 function positiveInteger(value) { return Number.isInteger(value) && value > 0; }
 function own(value, key) { return value && Object.hasOwn(value, key) ? value[key] : undefined; }
 
+function isFreeModel(row, apiMode) {
+  // The API catalog describes per-call billing; web subscription benefits do not apply there.
+  if (apiMode) return row?.gateCostTier === 'free' || row?.costTier === 'free';
+  if (row?.gateCostTier) return row.gateCostTier === 'free';
+  const welfare = row?.isWelfare === true || /-welfare/i.test(row?.id ?? '')
+    || /订阅福利/.test(row?.displayName ?? row?.display_name ?? row?.name ?? '');
+  return row?.costTier === 'free' || welfare;
+}
+
 export function modelCatalog(rows, provider = {}, options = {}) {
   if (!Array.isArray(rows)) throw new Error('NexusVAI 模型目录须为数组');
   const models = {};
@@ -30,6 +39,7 @@ export function modelCatalog(rows, provider = {}, options = {}) {
     models[id] = {
       ...old, id, name: override.name ?? row?.displayName ?? row?.display_name ?? old.name ?? id,
       api: { id, url: options.baseURL, npm: '@ai-sdk/openai-compatible' }, limit, capabilities,
+      free: typeof override.free === 'boolean' ? override.free : isFreeModel(row, options.apiMode),
       ...(override.cost ? { cost: override.cost } : {}),
     };
   }
