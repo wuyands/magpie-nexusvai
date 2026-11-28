@@ -140,6 +140,86 @@ test('429 and Retry-After are returned unchanged without replaying a potentially
   assert.equal(f.saved.length, 0);
 });
 
+test('a transient busy 429 is retried once and the retry response is returned', { timeout: 5_000 }, async t => {
+  let calls = 0;
+  const f = await pluginFixture(t, { handlers: {
+    'POST /functions/v1/chat-gateway': (_req, res) => {
+      calls += 1;
+      return calls === 1
+        ? json(res, 429, { error: { code: 'model_queue_full', message: 'fixture queue full' } })
+        : json(res, 200, { id: 'completion-fixture', choices: [{ message: { role: 'assistant', content: 'busy retry fixture' } }] });
+    },
+  } });
+  const transport = await f.plugin.auth.loader(f.getAuth);
+  const response = await transport.fetch(f.root + '/sdk/v1/chat/completions', { method: 'POST', body: JSON.stringify(chatBody({ stream: false })) });
+  assert.equal(response.status, 200);
+  assert.equal((await response.json()).choices[0].message.content, 'busy retry fixture');
+  assert.equal(f.chatRequests().length, 2);
+});
+
+test('a persistently busy 429 answers with wording that cannot trip a quota breaker', { timeout: 5_000 }, async t => {
+  const f = await pluginFixture(t, { handlers: {
+    'POST /functions/v1/chat-gateway': (_req, res) => {
+      res.writeHead(429, { 'content-type': 'application/json', 'retry-after': '12' });
+      res.end('{"error":{"code":"welfare_concurrent_limit","message":"当前模型额度已用完，请切换其他模型再试。"}}');
+    },
+  } });
+  const transport = await f.plugin.auth.loader(f.getAuth);
+  const response = await transport.fetch(f.root + '/sdk/v1/chat/completions', { method: 'POST', body: JSON.stringify(chatBody({ stream: false })) });
+  assert.equal(response.status, 429);
+  assert.equal(response.headers.get('retry-after'), '12');
+  const body = await response.json();
+  assert.equal(body.error.code, 'model_busy');
+  assert.doesNotMatch(JSON.stringify(body), /额度|余额|欠费|限流|套餐|上限/);
+  assert.equal(f.chatRequests().length, 2);
+});
+
+test('a real exhausted-allowance 429 is returned untouched and never replayed', async t => {
+  const errorBody = '{"error":{"code":"free_pool_exhausted","message":"本月免费共享池（1亿 token）已用完"}}';
+  const f = await pluginFixture(t, { handlers: {
+    'POST /functions/v1/chat-gateway': (_req, res) => { res.writeHead(429, { 'content-type': 'application/json', 'retry-after': '60', 'x-fixture-upstream': 'exhausted' }); res.end(errorBody); },
+  } });
+  const transport = await f.plugin.auth.loader(f.getAuth);
+  const response = await transport.fetch(f.root + '/sdk/v1/chat/completions', { method: 'POST', body: JSON.stringify(chatBody({ stream: false })) });
+  assert.equal(response.status, 429);
+  assert.equal(response.headers.get('retry-after'), '60');
+  assert.equal(response.headers.get('x-fixture-upstream'), 'exhausted');
+  assert.equal(await response.text(), errorBody);
+  assert.equal(f.chatRequests().length, 1);
+  assert.equal(f.saved.length, 0);
+});
+
+test('cancelling during the busy retry delay stops before a second chat is sent', { timeout: 5_000 }, async t => {
+  const f = await pluginFixture(t, { handlers: {
+    'POST /functions/v1/chat-gateway': (_req, res) => json(res, 429, { error: { code: 'model_queue_full', message: 'fixture queue full' } }),
+  } });
+  const transport = await f.plugin.auth.loader(f.getAuth);
+  const controller = new AbortController();
+  t.after(() => controller.abort());
+  setTimeout(() => controller.abort(new Error('fixture cancel')), 200);
+  const request = new Request(f.root + '/sdk/v1/chat/completions', { method: 'POST', body: JSON.stringify(chatBody({ stream: false })), signal: controller.signal });
+  await assert.rejects(() => transport.fetch(request));
+  assert.equal(f.chatRequests().length, 1);
+});
+
+test('webpage chat carries the site turn fields, ask-user flag and default sampling', async t => {
+  const fixture = await pluginFixture(t, { handlers: {
+    'POST /functions/v1/chat-gateway': (_req, res) => json(res, 200, { id: 'completion-fixture', choices: [{ message: { role: 'assistant', content: 'turn fixture' } }] }),
+  } });
+  const transport = await fixture.plugin.auth.loader(fixture.getAuth);
+  const response = await transport.fetch(fixture.root + '/sdk/v1/chat/completions', { method: 'POST', body: JSON.stringify(chatBody({ stream: false })) });
+  assert.equal(response.status, 200);
+  const sent = fixture.chatRequests()[0].json;
+  assert.equal(sent.endpoint, 'chat');
+  assert.match(sent.client_turn_id, /^turn_\d+_[a-z0-9]{8}$/);
+  assert.equal(sent.request_kind, 'direct_chat');
+  assert.equal(typeof sent.queue_session_id, 'string');
+  assert.equal(sent.cancri_ask_user, true);
+  assert.equal(sent.temperature, 0.6);
+  assert.equal(sent.web_search_enabled, false);
+  assert.equal(sent.__auth_token, ACCESS);
+});
+
 test('model permission 403 remains a model error and never rotates the account', async t => {
   const f = await pluginFixture(t, { handlers: {
     'POST /functions/v1/chat-gateway': (_req, res) => json(res, 403, { code: 'model_not_allowed', message: 'fixture plan restriction' }),

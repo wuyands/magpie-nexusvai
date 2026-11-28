@@ -8,6 +8,7 @@ const ERROR_CODES = new Set([
   'over_email_send_rate_limit', 'over_request_rate_limit', 'user_not_found', 'user_banned',
   'signup_disabled', 'access_blocked', 'anonymous_not_allowed', 'token_expired', 'jwt_expired',
   'model_not_found', 'model_quota_exceeded', 'model_free_hour_limit', 'monthly_quota_exhausted',
+  'free_pool_exhausted', 'daily_paid_limit_reached', 'insufficient_balance', 'origin_not_allowed',
   'plan_required', 'request_timeout', 'rate_limit_exceeded', 'model_queue_full',
   'welfare_concurrent_limit', 'welfare_global_rpm_exceeded', 'refresh_token_not_found',
   'refresh_token_already_used', 'bad_jwt',
@@ -44,6 +45,45 @@ export async function responseJSON(response) {
   if (!response.ok || data?.error || data?.ok === false)
     throw new ServiceError(response.status, reasonOf(data), response.headers.get('retry-after'));
   return data;
+}
+
+// Magpie reads a chat error's wording to decide whether an account is spent:
+// internal/gateway/routing.go classifies `额度|用量|上限|quota|usage limit` bodies
+// as failQuota, then rests the whole account (quotaRest 15 min, longestQuota 8 days).
+// NexusVAI answers a busy free model with 429 whose page wording is exactly
+// "当前模型额度已用完" — so one transient busy turn would take the plug-in offline.
+// Retry the transient codes once (the site does the same, cancri_chat.js:13701),
+// keep a real allowance error untouched, and never hand Magpie a busy turn that
+// reads as an exhausted account.
+const BUSY_CODES = new Set([
+  'model_queue_full', 'welfare_concurrent_limit', 'welfare_global_rpm_exceeded',
+  'model_free_hour_limit', 'rate_limit_exceeded', 'request_timeout',
+]);
+const SPENT_CODES = new Set([
+  'model_quota_exceeded', 'monthly_quota_exhausted', 'free_pool_exhausted',
+  'daily_paid_limit_reached', 'insufficient_balance', 'plan_required',
+]);
+
+export function busyResponse(retryAfter = '5') {
+  return new Response(JSON.stringify({
+    error: { code: 'model_busy', message: 'NexusVAI 当前模型繁忙或排队已满，请稍后重试或换一个模型' },
+  }), { status: 429, headers: { 'content-type': 'application/json', 'retry-after': retryAfter } });
+}
+
+export function sleep(ms, signal) {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) { reject(signal.reason ?? new Error('已取消')); return; }
+    const onAbort = () => { clearTimeout(timer); reject(signal.reason ?? new Error('已取消')); };
+    const timer = setTimeout(() => { signal?.removeEventListener('abort', onAbort); resolve(); }, ms);
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+async function peekReason(response) {
+  const text = await response.clone().text().catch(() => '');
+  let data = null;
+  try { data = JSON.parse(text); } catch { data = null; }
+  return { code: String(reasonOf(data) || ''), text };
 }
 
 function waitFor(promise, signal) {
@@ -228,6 +268,24 @@ export function nexusClient(input, options) {
         body: JSON.stringify({ ...body, __auth_token: current.key }) });
     };
     let response = await makeRequest(auth);
+    // A busy free model must not read to Magpie as a spent account: retry the
+    // transient codes once, then answer with wording Magpie's quota words miss.
+    if (body.endpoint === 'chat' && response.status === 429) {
+      const first = await peekReason(response);
+      if (BUSY_CODES.has(first.code) || !first.code) {
+        await response.body?.cancel();
+        await sleep(900, signal);
+        signal?.throwIfAborted();
+        response = await makeRequest(auth);
+        if (BUSY_CODES.has(first.code) && response.status === 429) {
+          const second = await peekReason(response);
+          if (!SPENT_CODES.has(second.code)) {
+            await response.body?.cancel();
+            response = busyResponse(response.headers.get('retry-after') ?? '5');
+          }
+        }
+      }
+    }
     let shouldRenew = response.status === 401;
     if (response.status === 403) {
       const error = await response.clone().json().catch(() => null);

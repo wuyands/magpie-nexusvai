@@ -1,6 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import { token } from './session.mjs';
 
+// The site's own turn id shape: turn_<epoch ms>_<8 lowercase base36 chars>.
+function turnId() {
+  return `turn_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+}
+
 function inspectTarget(request, baseURL, allowedPaths) {
   const target = new URL(request.url);
   const base = new URL(baseURL);
@@ -41,11 +46,15 @@ export function sessionFetch(getAuth, client, options) {
       || !body.model.trim() || !Array.isArray(body.messages))
       throw new Error('Chat Completions 请求须包含 model 和 messages 数组');
     const followup = body.messages.at(-1)?.role === 'tool' || body.messages.at(-1)?.role === 'function';
+    // Mirror the site's own turn shape (cancri_chat.js:13691-13700): the gateway
+    // expects cancri_ask_user, a turn_<ms>_<rand> id and .6 temperature.
     const payload = {
-      ...body, endpoint: 'chat', client_turn_id: randomUUID(),
+      ...body, endpoint: 'chat', client_turn_id: turnId(),
       request_kind: followup ? 'tool_followup_chat' : 'direct_chat',
       queue_session_id: randomUUID(), web_search_enabled: body.web_search_enabled ?? false,
+      cancri_ask_user: true,
     };
+    if (payload.temperature === undefined) payload.temperature = 0.6;
     delete payload.__auth_token;
     return client.gateway(getAuth, payload, { signal: request.signal, headers: request.headers, stream: true });
   };

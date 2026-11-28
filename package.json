@@ -1,6 +1,6 @@
 {
   "name": "magpie-nexusvai",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "NexusVAI 的 Magpie 供应商插件：邮箱 OTP、Session 导入和网页聊天反代",
   "type": "module",
   "main": "./index.mjs",

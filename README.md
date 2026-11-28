@@ -62,6 +62,19 @@ SSE 内容直接透传，包含文本、推理字段、工具调用和结束标�
 
 登录方法 **“官方 API Key（可选，独立 API 计费）”** 接受 NexusVAI 控制台已有的 `cancri_sk_…` 密钥，走官方 `/v1/chat/completions`，并通过 `/v1/balance?limit=0` 验证密钥。API Key 与网页登录会话用途不同，API 调用按网站 API 规则计费；插件不会自动创建密钥。
 
+## 忙碌与额度错误的区分
+
+官网前端遇到 429 只重试一次（`cancri_chat.js:13701`），但 Magpie 网关会把错误文案里的“额度／余额／套餐／上限”当成账号额度耗尽，让该 key 休息 15 分钟起、最长 8 天（`internal/gateway/routing.go` 的 `usedUpWords`／`longWords` 分类）。同一个 429 在网页里只是“稍后重试”，在 Magpie 里却会连累后续请求，看起来就是“没有额度”。
+
+插件因此对网页聊天的 429 做分类：
+
+- 瞬时繁忙码（`model_queue_full`、`welfare_concurrent_limit`、`welfare_global_rpm_exceeded`、`model_free_hour_limit`、`rate_limit_exceeded`、`request_timeout`，以及无 code 的 429）先等 900ms 重发一次，与官网一致。
+- 重发仍繁忙时改成 `{"error":{"code":"model_busy","message":"NexusVAI 当前模型繁忙或排队已满…"}}`，保留 `Retry-After`；文案不含 Magpie 的额度关键词，避免误触发账号熔断。
+- 真正的额度码（`free_pool_exhausted`、`daily_paid_limit_reached`、`model_quota_exceeded`、`monthly_quota_exhausted`、`insufficient_balance`、`plan_required`）原样透传，不重发、不改写，方便直接看到真实原因。
+- 聊天请求补上官网会发的 `cancri_ask_user: true`、`client_turn_id`（`turn_<毫秒>_<8位>`）和默认 `temperature: 0.6`。
+
+面板里的“额度”读的是插件 `usage()`：余额、5 小时／周窗口、每月额度、免费共享池剩余与重置时间都来自 `get_quota_status`，插件不会伪造 0；Magpie 自身也不会用这些数字预拦请求。
+
 ## 配置
 
 默认配置无需修改。自建中继可通过插件选项指定：
