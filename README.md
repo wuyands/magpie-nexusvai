@@ -13,7 +13,7 @@ magpie plugin login nexusvai
 
 登录后选择 `nexusvai/<模型 ID>` 使用；`magpie quota` 查看钱包与套餐额度。模型列表来自 NexusVAI 的实时目录，实际调用仍受账号套餐、余额、模型权限与站点限流影响。
 
-已安装用户运行 `magpie plugin update` 更新插件；v0.1.1 修复免费模型标记漏传。
+已安装用户运行 `magpie plugin update` 更新插件；v0.1.2 让瞬时繁忙的 429 不再被 Magpie 误判为账号额度耗尽。
 
 ## 邮箱验证码登录
 
